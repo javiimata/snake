@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Snake — suave + warp perfecto + crecimiento visible</title>
+<style>
+  :root{--bg:#0f172a;--board:#111827;--grid:#1f2937;--snake:#22c55e;--snake-head:#86efac;--food:#ef4444;--ui:#e5e7eb;--accent:#38bdf8;}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100svh;display:grid;place-items:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Arial,sans-serif;background:radial-gradient(1000px 600px at 50% -20%,#172554 0%,var(--bg) 60%);color:var(--ui)}
+  .wrap{display:grid;gap:12px;padding:16px;width:min(92vw,520px)}
+  header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .title{font-weight:700;display:flex;gap:.5ch;align-items:baseline}
+  .stats{display:flex;gap:12px;align-items:center;font-variant-numeric:tabular-nums}
+  .pill{padding:6px 10px;border-radius:999px;background:#0b1220;border:1px solid #1f2a44;display:inline-flex;gap:6px}
+  .board{position:relative;border-radius:16px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);border:1px solid #243047}
+  canvas{
+    display:block;width:100%;height:auto;outline:none;
+    background:repeating-linear-gradient(90deg,var(--board),var(--board) 24px,var(--grid) 24px,var(--grid) 25px),
+             repeating-linear-gradient(0deg ,var(--board),var(--board) 24px,var(--grid) 24px,var(--grid) 25px)
+  }
+  .overlay{
+    position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:16px;
+    background:rgba(15,23,42,.7);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);
+    opacity:0;pointer-events:none;transition:opacity .25s ease
+  }
+  .overlay.show{opacity:1;pointer-events:auto}
+  .overlay .card{background:#0b1220;border:1px solid #25314a;padding:18px;border-radius:14px;display:grid;gap:10px;min-width:240px}
+  button{
+    appearance:none;border:1px solid #2c3a59;background:linear-gradient(#0f1a2e,#0b1425);color:var(--ui);
+    border-radius:12px;padding:10px 14px;font-weight:600;cursor:pointer;transition:transform .05s,box-shadow .2s,border-color .2s;
+    box-shadow:0 8px 20px rgba(0,0,0,.25)
+  }
+  button:hover{border-color:var(--accent)} button:active{transform:translateY(1px)}
+  .controls{display:grid;gap:8px;grid-template-columns:1fr 1fr 1fr;grid-template-areas:". up ." "left . right" ". down .";max-width:320px;margin:6px auto 0;user-select:none}
+  .btn{padding:14px;border-radius:10px;font-weight:700}.up{grid-area:up}.down{grid-area:down}.left{grid-area:left}.right{grid-area:right}
+  .help{font-size:12px;opacity:.85}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title">
+      <span>🐍 Snake</span>
+      <span class="pill">Flechas / WASD • Espacio pausa</span>
+    </div>
+    <div class="stats">
+      <span class="pill">Puntos: <strong id="score">0</strong></span>
+      <span class="pill">Récord: <strong id="best">0</strong></span>
+    </div>
+  </header>
+
+  <div class="board">
+    <canvas id="game" width="500" height="500" tabindex="0" aria-label="Tablero Snake"></canvas>
+    <div id="overlay" class="overlay show" role="dialog" aria-modal="true">
+      <div class="card">
+        <h2>¡Listo!</h2>
+        <p>Movimiento <b>continuo</b>, <b>warp</b> perfecto y cuerpo <b>continuo</b>.</p>
+        <button id="startBtn">Comenzar</button>
+        <div class="help">Flechas/WASD • Espacio = iniciar/pausar</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls" aria-label="Controles táctiles (móvil)">
+    <button class="btn up"    data-dir="up">↑</button>
+    <button class="btn left"  data-dir="left">←</button>
+    <button class="btn right" data-dir="right">→</button>
+    <button class="btn down"  data-dir="down">↓</button>
+  </div>
+</div>
+
+<script>
+/* ===== Config ===== */
+const TILE = 25, GRID = 500 / TILE;
+const SPEED_TPS = 6, SPEED_GAIN = 0.25, SPEED_MAX = 12;
+/* crecimiento visible */
+const GROW_BY = 1;
+const TURN_SNAP_EPS = 0.10;  // giro en el centro (.5)
+const HEAD_SAFE = 1.1;       // zona ignorada cerca de cabeza
+const WARP_SAFE = 1.8;       // inmunidad extra tras warp
+
+/* ===== Estado ===== */
+let head = {x:10.5, y:10.5}, dir = {x:1, y:0}, wish = {x:1, y:0};
+let speed = SPEED_TPS, score = 0, best = 0, playing = false, paused = false;
+let path = [{x:10.5, y:10.5, s:0}], totalLen = 0, targetLen = 1;
+let food = {x:12, y:10};
+let ignoreNearHeadDist = HEAD_SAFE;
+
+const canvas = document.getElementById('game'), ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score'), bestEl = document.getElementById('best');
+const overlay = document.getElementById('overlay'), startBtn = document.getElementById('startBtn');
+
+/* HiDPI */
+function fixDPR(){ const dpr = Math.max(1, devicePixelRatio||1); const css=500; canvas.width=css*dpr; canvas.height=css*dpr; ctx.setTransform(dpr,0,0,dpr,0,0); }
+fixDPR(); addEventListener('resize', fixDPR);
+
+/* Utils */
+function randInt(n){ return Math.floor(Math.random()*n); }
+function clamp01(t){ return Math.max(0, Math.min(1, t)); }
+function lerp(a,b,t){ return a + (b-a)*t; }
+function isNearHalfInt(v){ return Math.abs(((v - 0.5) - Math.round(v - 0.5))) < TURN_SNAP_EPS; }
+function snapToHalf(v){ return Math.round(v - 0.5) + 0.5; }
+function placeFood(){ let p; do{ p={x:randInt(GRID)+.5,y:randInt(GRID)+.5}; }while(pointOnSnake(p,0.6)); return {x:Math.floor(p.x),y:Math.floor(p.y)}; }
+function pointOnSnake(p, tol){
+  for(let i=1;i<path.length;i++){ const a=path[i-1], b=path[i], dx=b.x-a.x, dy=b.y-a.y, len=Math.hypot(dx,dy)||1;
+    const t=clamp01(((p.x-a.x)*dx+(p.y-a.y)*dy)/(len*len)), qx=a.x+dx*t, qy=a.y+dy*t;
+    if (Math.hypot(p.x-qx,p.y-qy)<tol) return true;
+  } return false;
+}
+
+/* Reset */
+function reset(){
+  head={x:10.5,y:10.5}; dir={x:1,y:0}; wish={x:1,y:0}; speed=SPEED_TPS;
+  score=0; targetLen=1; path=[{x:head.x,y:head.y,s:0}]; totalLen=0;
+  food=placeFood(); scoreEl.textContent=score; best=Number(localStorage.getItem('snake_best')||0); bestEl.textContent=best;
+  ignoreNearHeadDist = HEAD_SAFE;
+}
+
+/* Overlay */
+function showOverlay(t,html){ overlay.innerHTML=`<div class="card"><h2>${t}</h2><p>${html}</p></div>`; overlay.classList.add('show'); }
+function hideOverlay(){ overlay.classList.remove('show'); }
+
+/* ===== Teclado ===== */
+const KEYS = {
+  ArrowUp:{x:0,y:-1}, ArrowDown:{x:0,y:1}, ArrowLeft:{x:-1,y:0}, ArrowRight:{x:1,y:0},
+  w:{x:0,y:-1}, a:{x:-1,y:0}, s:{x:0,y:1}, d:{x:1,y:0}, W:{x:0,y:-1}, A:{x:-1,y:0}, S:{x:0,y:1}, D:{x:1,y:0}
+};
+function trySetWish(v){ if (v.x===-dir.x && v.y===-dir.y) return; wish=v; }
+function isSpace(e){ return e.code==='Space' || e.key===' ' || e.key==='Spacebar' || e.keyCode===32; }
+function isPause(e){ return e.key==='p' || e.key==='P'; }
+function blockNavKeys(e){ const k=e.key||''; if (k.startsWith('Arrow') || isSpace(e) || isPause(e)) e.preventDefault(); }
+['keydown','keypress'].forEach(t=>{
+  window.addEventListener(t, blockNavKeys, {capture:true, passive:false});
+  document.addEventListener(t, blockNavKeys, {capture:true, passive:false});
+});
+function handleKey(e){
+  const v = KEYS[e.key] || KEYS[e.code];
+  if (v){ trySetWish(v); if (!playing) start(); return; }
+  if (isSpace(e)){ if (!playing) start(); else paused?resume():pause(); return; }
+  if (isPause(e) && playing){ paused?resume():pause(); }
+}
+window.addEventListener('keydown', handleKey, {capture:true});
+document.addEventListener('keydown', handleKey, {capture:true});
+canvas.addEventListener('keydown', handleKey);
+function focusCanvas(){ if (document.activeElement!==canvas) canvas.focus({preventScroll:true}); }
+document.addEventListener('pointerdown', ()=>{ focusCanvas(); }, {passive:true});
+
+/* Giro “limpio” en centro de celda (MEDIO entero) */
+function maybeApplyTurn(){
+  if (dir.x!==0 && wish.y!==0 && isNearHalfInt(head.x)){ head.x = snapToHalf(head.x); dir = {...wish}; }
+  else if (dir.y!==0 && wish.x!==0 && isNearHalfInt(head.y)){ head.y = snapToHalf(head.y); dir = {...wish}; }
+}
+
+/* ===== Motor principal ===== */
+let last = 0, rafId = null;
+
+function start(){ playing=true; paused=false; hideOverlay(); last=0; focusCanvas(); rafId=requestAnimationFrame(loop); }
+function pause(){ paused=true; showOverlay("Pausa","Espacio o P para continuar."); }
+function resume(){ paused=false; hideOverlay(); last=0; focusCanvas(); rafId=requestAnimationFrame(loop); }
+function gameOver(){
+  playing=false; if (score>best){ best=score; localStorage.setItem('snake_best',String(best)); }
+  bestEl.textContent=best;
+  showOverlay("¡Game Over!", `Puntos: <b>${score}</b> — Récord: <b>${best}</b><br><br><button id="restartBtn">Reintentar</button>`);
+  document.getElementById('restartBtn').addEventListener('click', ()=>{ reset(); start(); });
+}
+
+function loop(t){
+  if (!playing){ cancelAnimationFrame(rafId); return; }
+  if (paused){ draw(); rafId=requestAnimationFrame(loop); return; }
+  if (!last) last=t;
+  let dt=(t-last)/1000; if (dt>0.05) dt=0.05; last=t;
+
+  maybeApplyTurn();
+  const moved = advanceWithWarp(dt);
+  trimTailToLength();
+  eatIfNeeded();
+  if (totalLen>=1.5 && selfHit()){ draw(true); return gameOver(); }
+  ignoreNearHeadDist = Math.max(HEAD_SAFE, Math.min(ignoreNearHeadDist, WARP_SAFE) - moved);
+  draw();
+  rafId=requestAnimationFrame(loop);
+}
+
+/* Movimiento continuo + warp segmentado (marca cortes) */
+function advanceWithWarp(dt){
+  let remaining = speed * dt, moved = 0;
+  while (remaining > 1e-6){
+    let toEdge = Infinity;
+    if (dir.x>0) toEdge = Math.max(0, GRID - head.x);
+    else if (dir.x<0) toEdge = Math.max(0, head.x);
+    else if (dir.y>0) toEdge = Math.max(0, GRID - head.y);
+    else if (dir.y<0) toEdge = Math.max(0, head.y);
+
+    const step = Math.min(remaining, toEdge);
+    const nx=head.x + dir.x*step, ny=head.y + dir.y*step;
+
+    pushSegment(nx, ny, false);
+    remaining -= step; moved += step;
+
+    if (Math.abs(step - toEdge) < 1e-9 && remaining > 1e-6){
+      // corte + reaparición
+      if (dir.x>0 && nx>=GRID){ head.x=0; head.y=ny; pushSegment(head.x, head.y, true); }
+      else if (dir.x<0 && nx<=0){ head.x=GRID; head.y=ny; pushSegment(head.x, head.y, true); }
+      else if (dir.y>0 && ny>=GRID){ head.y=0; head.x=nx; pushSegment(head.x, head.y, true); }
+      else if (dir.y<0 && ny<=0){ head.y=GRID; head.x=nx; pushSegment(head.x, head.y, true); }
+      else { head.x=nx; head.y=ny; }
+      ignoreNearHeadDist = WARP_SAFE;
+    } else { head.x=nx; head.y=ny; }
+  }
+  return moved;
+}
+function pushSegment(nx, ny, cut){
+  const lastP=path[path.length-1], dx=nx-lastP.x, dy=ny-lastP.y, seg=Math.hypot(dx,dy);
+  if (cut){ path.push({x:nx,y:ny,s:totalLen,cut:true}); return; }
+  if (seg>0){ totalLen+=seg; path.push({x:nx,y:ny,s:totalLen}); }
+}
+function trimTailToLength(){
+  while (path.length>1 && totalLen - path[1].s > targetLen) path.shift();
+  const off=path[0].s; if (off){ for (let i=0;i<path.length;i++) path[i].s -= off; totalLen -= off; }
+}
+
+/* Comer */
+function eatIfNeeded(){
+  const hx=Math.floor(head.x+1e-6), hy=Math.floor(head.y+1e-6);
+  if (hx===food.x && hy===food.y){
+    targetLen+=GROW_BY;                // crecimiento visible
+    score+=10; scoreEl.textContent=score;
+    speed=Math.min(SPEED_MAX, speed+SPEED_GAIN);
+    food=placeFood();
+  }
+}
+
+/* Colisión — saltando tramo cercano y cortes */
+function selfHit(){
+  const r=0.33, hx=head.x, hy=head.y;
+  for (let i=1;i<path.length;i++){
+    const b=path[i], a=path[i-1];
+    const distFromHead = totalLen - b.s;
+    if (distFromHead < ignoreNearHeadDist) continue;
+    if (b.cut) continue;
+    const dx=b.x-a.x, dy=b.y-a.y, len=Math.hypot(dx,dy)||1;
+    const t=Math.max(0,Math.min(1,((hx-a.x)*dx+(hy-a.y)*dy)/(len*len)));
+    const qx=a.x+dx*t, qy=a.y+dy*t;
+    if (Math.hypot(hx-qx,hy-qy)<r) return true;
+  }
+  return false;
+}
+
+/* Dibujo */
+function draw(hit=false){
+  ctx.fillStyle=getVar('--board'); ctx.fillRect(0,0,500,500);
+  drawFood(food.x+.5, food.y+.5);
+  drawSnakeBody();          // <— cuerpo ya visible desde el primer instante
+  drawHead(head.x, head.y, hit);
+}
+
+/* Cuerpo continuo por subtrazos (respetando cortes) — FIX aplicado */
+function drawSnakeBody(){
+  const pad = 3, bodyWidth = TILE - pad*2;
+  const maxS = Math.min(totalLen, targetLen);
+  if (maxS <= 0) return;
+
+  ctx.lineWidth = bodyWidth;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = getVar('--snake');
+
+  let started = false;
+
+  for (let i=1;i<path.length;i++){
+    const a = path[i-1], b = path[i];
+
+    // si hay un corte, cerramos el subtrazo y seguimos
+    if (b.cut){ if (started){ ctx.stroke(); started=false; } continue; }
+
+    // acotamos este segmento al rango [0, maxS]
+    const seg = Math.max(1e-6, b.s - a.s);
+    const from = Math.max(0, Math.min(maxS, a.s));
+    const to   = Math.max(0, Math.min(maxS, b.s));
+    if (to <= from) continue;   // nada que pintar de este segmento
+
+    // punto inicial del tramo visible dentro de a..b
+    const px0 = lerp(a.x, b.x, (from - a.s)/seg);
+    const py0 = lerp(a.y, b.y, (from - a.s)/seg);
+    if (!started){ ctx.beginPath(); ctx.moveTo(px0*TILE, py0*TILE); started=true; }
+    else { ctx.lineTo(px0*TILE, py0*TILE); }
+
+    // avanzamos hasta 'to' en pasos pequeños para suavidad
+    const stepS = 0.25;
+    for (let s = from + stepS; s <= to + 1e-6; s += stepS){
+      const t = (s - a.s)/seg;
+      ctx.lineTo(lerp(a.x, b.x, t)*TILE, lerp(a.y, b.y, t)*TILE);
+    }
+  }
+  if (started) ctx.stroke();
+}
+
+/* Cabeza y comida */
+function drawHead(cx, cy, hit){
+  const pad=3, r=(TILE-pad*2)/2, x=cx*TILE, y=cy*TILE;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI*2);
+  ctx.fillStyle = hit ? '#f59e0b' : getVar('--snake-head'); ctx.fill();
+  ctx.fillStyle='rgba(0,0,0,.35)';
+  ctx.beginPath(); ctx.arc(x-r*0.35,y-r*0.2,3,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x+r*0.35,y-r*0.2,3,0,Math.PI*2); ctx.fill();
+}
+function drawFood(cx, cy){
+  const pad=3, r=(TILE-pad*2)/2, x=cx*TILE, y=cy*TILE;
+  ctx.beginPath(); ctx.arc(x, y, r*0.9, 0, Math.PI*2);
+  ctx.fillStyle=getVar('--food'); ctx.fill();
+}
+
+/* Utilidades dibujo */
+function getVar(name){ return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+/* foco + arranque */
+window.addEventListener('load', ()=>{ canvas.focus({preventScroll:true}); reset(); });
+startBtn.addEventListener('click', ()=>{ reset(); start(); });
+</script>
+</body>
+</html>
